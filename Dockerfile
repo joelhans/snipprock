@@ -3,8 +3,8 @@
 # --- Build stage ---
 FROM node:20-alpine AS build
 
-# Install pnpm
-RUN corepack enable && corepack prepare pnpm@9.12.2 --activate
+# Install pnpm (version is pinned via package.json "packageManager")
+RUN corepack enable
 
 WORKDIR /app
 COPY package.json pnpm-lock.yaml ./

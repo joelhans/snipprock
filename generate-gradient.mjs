@@ -31,16 +31,27 @@ const stops = [
   .map(([offset, color]) => `<stop offset="${offset}%" stop-color="${color}" />`)
   .join('');
 
+// Leave a transparent margin on every side so the blob fades fully to
+// transparent before the image bounds. This lets the glow be scaled below 100%
+// in the app without exposing hard edges ("black bars") against the dark
+// backdrop. The gradient is mapped to the blob's horizontal extent (not the
+// full image) so the whole rainbow still shows across the visible glow.
+const MARGIN = 170;
+const cx = width / 2;
+const cy = height / 2;
+const rx = width / 2 - MARGIN;
+const ry = height / 2 - MARGIN;
+
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <defs>
-    <linearGradient id="rainbow" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="rainbow" gradientUnits="userSpaceOnUse" x1="${cx - rx}" y1="0" x2="${cx + rx}" y2="0">
       ${stops}
     </linearGradient>
     <mask id="blob">
-      <ellipse cx="${width / 2}" cy="${height / 2}" rx="${width / 2 - 24}" ry="${height / 2 - 24}" fill="#fff" />
+      <ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="#fff" />
     </mask>
     <filter id="blur" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="linearRGB">
-      <feGaussianBlur in="SourceGraphic" stdDeviation="90" />
+      <feGaussianBlur in="SourceGraphic" stdDeviation="64" />
     </filter>
   </defs>
   <g filter="url(#blur)">

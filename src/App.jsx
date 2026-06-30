@@ -71,57 +71,29 @@ async function ensurePrismLanguages() {
   prismReady = true
 }
 
-// Robust color normalizer using canvas (handles oklch/display-p3 -> sRGB rgba/hex)
+// Robust color normalizer using canvas. Reads back the rasterized sRGB pixel so
+// any input (oklch, display-p3, named, etc.) becomes a plain rgb()/rgba()
+// string that satori can parse. Current Chrome echoes oklch back from
+// `fillStyle`, so a pixel readback is required rather than reading `fillStyle`.
 let __colorCtx = null
 function normalizeCssColor(input) {
   try {
     if (!__colorCtx) {
       const c = document.createElement('canvas')
       c.width = c.height = 1
-      __colorCtx = c.getContext('2d')
+      __colorCtx = c.getContext('2d', { willReadFrequently: true })
     }
     const ctx = __colorCtx
-    // Reset to a sentinel, then set to input. If invalid, it won't change.
+    ctx.clearRect(0, 0, 1, 1)
     ctx.fillStyle = '#000000'
     ctx.fillStyle = String(input || '')
-    const parsed = ctx.fillStyle
-    // parsed is standardized (e.g., 'rgba(r, g, b, a)' or '#rrggbb')
-    return parsed || 'rgba(0, 0, 0, 0)'
+    ctx.fillRect(0, 0, 1, 1)
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+    if (a === 255) return `rgb(${r}, ${g}, ${b})`
+    return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
   } catch {
     return String(input || '')
   }
-}
-
-function buildTokenColorMap(snippetEl) {
-  // Use the actual code element so token styles match Mantle/Prism selectors
-  const codeEl = snippetEl.querySelector('pre code, code') || snippetEl
-
-  const container = document.createElement('div')
-  container.style.position = 'absolute'
-  container.style.visibility = 'hidden'
-  container.style.pointerEvents = 'none'
-  container.style.inset = '0'
-
-  const tokenTypes = [
-    'comment','punctuation','operator','keyword','atrule','string','number','boolean','function','class-name','attr-name','attr-value','tag','property','symbol','regex','important','char','builtin','constant','namespace','parameter','variable','key'
-  ]
-  const colors = {}
-  tokenTypes.forEach((t) => {
-    const span = document.createElement('span')
-    span.className = `token ${t}`
-    span.textContent = 'x'
-    container.appendChild(span)
-  })
-  codeEl.appendChild(container)
-  const spans = Array.from(container.children)
-  spans.forEach((span, i) => {
-    const t = tokenTypes[i]
-    const c = getComputedStyle(span).color
-    colors[t] = normalizeCssColor(c)
-  })
-  const defaultColor = normalizeCssColor(getComputedStyle(codeEl).color)
-  container.remove()
-  return { colors, defaultColor }
 }
 
 function readMantleCodeBlockStyles(snippetEl) {
@@ -190,23 +162,6 @@ function preserveSpaces(s) {
   return s.replace(/\t/g, '  ').replace(/ /g, '\u00A0')
 }
 
-// ngrok-style linear gradient (matches homepage gradient)
-// Returns a CSS linear-gradient string for use in backgroundImage
-const NGROK_GRADIENT = 'linear-gradient(98deg, #f59e0b 1.35%, #a3e635 18.48%, #34d399 38.35%, #0ea5e9 58.63%, #a855f7 79.7%, #f43f5e 100%)'
-
-// SVG filter for soft gradient blur (similar to ngrok's gradient-blur filter)
-function GradientBlurFilter() {
-  return (
-    <svg width="0" height="0" style={{ position: 'absolute' }}>
-      <defs>
-        <filter id="gradient-blur" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur in="SourceGraphic" stdDeviation="40" />
-        </filter>
-      </defs>
-    </svg>
-  )
-}
-
 async function fetchFontData() {
   // Prefer a local TTF to satisfy satori's font parser
   const localTtf = '/fonts/JetBrainsMono-Regular.ttf'
@@ -256,22 +211,81 @@ function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n))
 }
 
-// Shared style constants for UI and export
-const CODE_BLOCK_BG = 'rgb(23, 23, 23)'
-const CODE_BLOCK_BORDER_COLOR = 'rgb(64, 64, 64)'
-const CODE_BLOCK_BORDER_RADIUS = 12 // rounded-xl
+// Fallback style constants for the PNG export, matching Mantle's CodeBlock in
+// dark mode (bg-card = neutral-100, border-gray-300, rounded-md, p-6). The
+// export prefers values read live from the rendered CodeBlock and only falls
+// back to these.
+const CODE_BLOCK_BG = '#171717' // bg-card (--background-color-card / neutral-100)
+const CODE_BLOCK_BORDER_COLOR = 'rgb(64, 64, 64)' // border-gray-300
+const CODE_BLOCK_BORDER_RADIUS = 6 // rounded-md
 const CODE_BLOCK_PADDING = 24 // p-6
-const GRADIENT_WIDTH_PERCENT = 1.5 // 90% of container width
-const GRADIENT_OPACITY = 0.15
+
+// Gradient glow defaults (ngrok.com variant). Glow size is a percent of the
+// snippet width; the blob keeps its 16:9 aspect and is centered.
+const DEFAULT_GLOW_SIZE = 90 // percent of snippet width
+const DEFAULT_GLOW_OPACITY = 0.4
+
+// bg-base (neutral-50) — the flat dark backdrop used for the ngrok.ai variant.
+const BG_BASE = 'rgb(18, 18, 18)'
+
+// Brand variants. ngrok.com gets the rainbow gradient glow; ngrok.ai is a flat
+// bg-base backdrop with no gradient.
+const VARIANTS = {
+  'ngrok.com': { gradient: true },
+  'ngrok.ai': { gradient: false },
+}
+
+// Syntax colors mirroring Mantle's Shiki theme in dark mode (the palette used
+// on ngrok.com / ngrok.ai code blocks). Token classes from Prism are mapped to
+// the same -700 palette colors that the live site's --shiki-token-* vars use.
+const SYNTAX_DEFAULT = '#ffffff' // --shiki-foreground (text-strong)
+const SYNTAX_THEME = {
+  comment: 'rgba(255, 255, 255, 0.5)', // text-muted
+  prolog: 'rgba(255, 255, 255, 0.5)',
+  doctype: 'rgba(255, 255, 255, 0.5)',
+  cdata: 'rgba(255, 255, 255, 0.5)',
+  keyword: '#dab2ff', // purple-700
+  atrule: '#dab2ff',
+  important: '#dab2ff',
+  selector: '#dab2ff',
+  'attr-name': '#dab2ff',
+  tag: '#dab2ff',
+  function: '#74d4ff', // sky-700
+  'function-variable': '#74d4ff',
+  operator: '#74d4ff',
+  punctuation: '#74d4ff',
+  entity: '#74d4ff',
+  url: '#74d4ff',
+  string: '#5ee9b5', // emerald-700
+  char: '#5ee9b5',
+  'attr-value': '#5ee9b5',
+  regex: '#5ee9b5',
+  inserted: '#5ee9b5',
+  number: '#ffd230', // amber-700
+  boolean: '#ffd230',
+  constant: '#ffd230',
+  symbol: '#ffd230',
+  'class-name': '#ffd230',
+  builtin: '#ffd230',
+  namespace: '#ffd230',
+  property: '#ffa1ad', // rose-700
+  key: '#ffa1ad',
+  parameter: '#ffa1ad',
+}
 
 export default function App() {
   const [code, setCode] = useState(defaultCode)
   const [lang, setLang] = useState('yaml')
 
   // Stylization controls
+  const [variant, setVariant] = useState('ngrok.com')
   const [fontSize, setFontSize] = useState(13)
   const [background, setBackground] = useState('#121212')
   const [padding, setPadding] = useState(48)
+  const [glowSize, setGlowSize] = useState(DEFAULT_GLOW_SIZE)
+  const [glowOpacity, setGlowOpacity] = useState(DEFAULT_GLOW_OPACITY)
+
+  const showGradient = VARIANTS[variant].gradient
   const [scale, setScale] = useState('2') // 1x, 2x, 3x
   const [width, setWidth] = useState(640) // px width of the snippet
 
@@ -282,8 +296,11 @@ export default function App() {
   const languages = useMemo(() => Array.from(supportedLanguages), [])
 
   function colorForTypes(types, colors, defaultColor) {
-    // Prefer atrule/keyword/tag when present; otherwise first matching known token
-    const priority = ['atrule','keyword','tag','function','class-name','property','attr-name','attr-value','string','number','boolean','operator','comment','punctuation','variable','parameter','namespace','builtin','constant','symbol','regex','important','char','key']
+    // Resolve a segment's color from its Prism token types. `key`/`property`
+    // come first so YAML/JSON keys (tagged `key atrule` by Prism) land on the
+    // rose property color rather than the purple atrule/keyword color, matching
+    // ngrok's Shiki output.
+    const priority = ['key','property','parameter','keyword','atrule','important','selector','attr-name','tag','function','class-name','builtin','constant','boolean','number','symbol','namespace','string','char','attr-value','regex','inserted','operator','punctuation','entity','url','comment']
     for (const p of priority) if (types?.includes(p) && colors[p]) return colors[p]
     if (types) {
       for (const t of types) if (colors[t]) return colors[t]
@@ -356,8 +373,9 @@ export default function App() {
       // Load Prism and grammars dynamically and set global
       await ensurePrismLanguages()
 
-      // Build token colors from current theme (read from actual code element)
-      const { colors, defaultColor } = buildTokenColorMap(el)
+      // Use the Mantle Shiki syntax palette so the export matches the preview.
+      const colors = SYNTAX_THEME
+      const defaultColor = SYNTAX_DEFAULT
 
       // Read Mantle CodeBlock computed styles (bg, border, padding)
       const mantle = readMantleCodeBlockStyles(el)
@@ -374,20 +392,26 @@ export default function App() {
       const lineHeight = 1.5
       const lineHeightPx = fontSize * lineHeight
       const outerPaddingV = padding * 2
-      // Use our constant for inner padding (p-6 = 24px)
-      const innerPaddingV = CODE_BLOCK_PADDING * 2
-      const innerBorderV = 2 // 1px border top + bottom
+      // Inner paddings/border read live from the rendered Mantle CodeBlock so
+      // the export stays pixel-matched to the preview.
+      const innerPadTop = mantle.paddingTop || CODE_BLOCK_PADDING
+      const innerPadRight = mantle.paddingRight || CODE_BLOCK_PADDING
+      const innerPadBottom = mantle.paddingBottom || CODE_BLOCK_PADDING
+      const innerPadLeft = mantle.paddingLeft || CODE_BLOCK_PADDING
+      const innerBorderW = mantle.codeBorderWidth || 1
+      const innerPaddingV = innerPadTop + innerPadBottom
+      const innerBorderV = innerBorderW * 2
       const contentV = lines.length * lineHeightPx
       const heightPx = Math.max(1, Math.ceil(outerPaddingV + innerPaddingV + innerBorderV + contentV))
 
-      // Calculate gradient image dimensions (90% width, 16:9 aspect ratio, centered)
-      const gradientW = Math.round(widthPx * GRADIENT_WIDTH_PERCENT)
-      const gradientH = Math.round(heightPx * GRADIENT_WIDTH_PERCENT)
+      // Gradient blob: glowSize% of the snippet width, 16:9 aspect, centered.
+      const gradientW = Math.round(widthPx * (glowSize / 100))
+      const gradientH = Math.round((gradientW * 9) / 16)
       const gradientLeft = Math.round((widthPx - gradientW) / 2)
       const gradientTop = Math.round((heightPx - gradientH) / 2)
 
-      // Load gradient image as data URL for satori
-      const gradientDataUrl = await fetchGradientImageData()
+      // Load gradient image as data URL for satori (ngrok.com variant only)
+      const gradientDataUrl = showGradient ? await fetchGradientImageData() : null
 
       // Build a React-like tree for satori
       const tree = (
@@ -422,7 +446,7 @@ export default function App() {
                 left: gradientLeft,
                 width: gradientW,
                 height: gradientH,
-                
+                opacity: glowOpacity,
               },
             }
           ),
@@ -436,11 +460,14 @@ export default function App() {
                 flexDirection: 'column',
                 backgroundColor: CODE_BLOCK_BG,
                 color: defaultColor,
-                borderRadius: CODE_BLOCK_BORDER_RADIUS,
-                borderWidth: 1,
+                borderRadius: mantle.codeBorderRadius ?? CODE_BLOCK_BORDER_RADIUS,
+                borderWidth: innerBorderW,
                 borderStyle: 'solid',
-                borderColor: CODE_BLOCK_BORDER_COLOR,
-                padding: CODE_BLOCK_PADDING,
+                borderColor: mantle.codeBorderColor || CODE_BLOCK_BORDER_COLOR,
+                paddingTop: innerPadTop,
+                paddingRight: innerPadRight,
+                paddingBottom: innerPadBottom,
+                paddingLeft: innerPadLeft,
                 boxSizing: 'border-box',
                 width: '100%',
                 height: '100%',
@@ -522,9 +549,6 @@ export default function App() {
 
   return (
     <div className="h-screen bg-surface text-body grid grid-cols-[320px_1fr]">
-      {/* SVG filter definition for gradient blur */}
-      <GradientBlurFilter />
-
       {/* Left control panel */}
       <aside className="border-r border-border p-4 overflow-y-auto bg-surface/60">
         <div className="space-y-4">
@@ -532,6 +556,61 @@ export default function App() {
             <h1 className="text-2xl font-semibold">Snipprok</h1>
             <p className="opacity-70">React Code Snippet Stylizer</p>
           </div>
+
+          <div className="grid gap-2">
+            <Label>Site style</Label>
+            <div className="grid grid-cols-2 gap-1 rounded-md border border-card bg-card p-1">
+              {Object.keys(VARIANTS).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setVariant(v)}
+                  aria-pressed={variant === v}
+                  className={
+                    'rounded px-2 py-1.5 text-sm font-medium transition-colors ' +
+                    (variant === v
+                      ? 'bg-neutral-500/15 text-strong'
+                      : 'text-muted hover:text-strong')
+                  }
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {showGradient && (
+            <div className="grid gap-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="glow-size">Glow size</Label>
+                <span className="text-sm text-muted tabular-nums">{glowSize}%</span>
+              </div>
+              <input
+                id="glow-size"
+                type="range"
+                min={20}
+                max={160}
+                step={5}
+                value={glowSize}
+                onChange={(e) => setGlowSize(Number(e.target.value))}
+                className="w-full accent-primary"
+              />
+              <div className="flex items-center justify-between">
+                <Label htmlFor="glow-intensity">Glow intensity</Label>
+                <span className="text-sm text-muted tabular-nums">{Math.round(glowOpacity * 100)}%</span>
+              </div>
+              <input
+                id="glow-intensity"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(glowOpacity * 100)}
+                onChange={(e) => setGlowOpacity(Number(e.target.value) / 100)}
+                className="w-full accent-primary"
+              />
+            </div>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="language">Language</Label>
@@ -639,24 +718,21 @@ export default function App() {
                 fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
               }}
             >
-              {/* Gradient blur image (behind code block) */}
-              <img
-                src={gradientBlurUrl}
-                alt=""
-                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-                style={{
-                  width: '150%', height: '150%', objectFit: 'cover',
-                  
-                }}
-              />
-              {/* Code block (above gradient) */}
-              <CodeBlock.Root
-                className="relative rounded-xl border"
-                style={{
-                  backgroundColor: CODE_BLOCK_BG,
-                  borderColor: CODE_BLOCK_BORDER_COLOR,
-                }}
-              >
+              {/* Rainbow gradient blur (behind code block) — ngrok.com variant only */}
+              {showGradient && (
+                <img
+                  src={gradientBlurUrl}
+                  alt=""
+                  className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                  style={{
+                    width: `${glowSize}%`,
+                    height: 'auto',
+                    opacity: glowOpacity,
+                  }}
+                />
+              )}
+              {/* Code block (above gradient) — bg-card (#171717) per Mantle */}
+              <CodeBlock.Root className="relative" style={{ backgroundColor: CODE_BLOCK_BG }}>
                 <CodeBlock.Body>
                   <CodeBlock.Code className="!p-6" language={lang} value={code} style={{ fontSize: `${fontSize}px` }} />
                 </CodeBlock.Body>

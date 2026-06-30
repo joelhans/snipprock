@@ -15,3 +15,58 @@ body {
 pre, code, kbd, samp, textarea, input[type="text"] {
   font-family: var(--font-mono);
 }
+
+/*
+ * Syntax highlighting for the snippet preview, mirroring Mantle's Shiki theme
+ * (the palette used on ngrok.com / ngrok.ai code blocks). Prism token classes
+ * are mapped to the same dark-mode -700 palette colors the live site uses.
+ * Scoped to #snippet so it overrides any default Prism theme. Keep in sync with
+ * SYNTAX_THEME in App.jsx (used by the PNG export).
+ */
+#snippet code,
+#snippet pre {
+  color: #fff; /* --shiki-foreground */
+}
+#snippet .token.comment,
+#snippet .token.prolog,
+#snippet .token.doctype,
+#snippet .token.cdata {
+  color: rgba(255, 255, 255, 0.5); /* text-muted */
+}
+#snippet .token.keyword,
+#snippet .token.atrule,
+#snippet .token.important,
+#snippet .token.selector,
+#snippet .token.attr-name,
+#snippet .token.tag {
+  color: #dab2ff; /* purple-700 */
+}
+#snippet .token.function,
+#snippet .token.function-variable,
+#snippet .token.operator,
+#snippet .token.punctuation,
+#snippet .token.entity,
+#snippet .token.url {
+  color: #74d4ff; /* sky-700 */
+}
+#snippet .token.string,
+#snippet .token.char,
+#snippet .token.attr-value,
+#snippet .token.regex,
+#snippet .token.inserted {
+  color: #5ee9b5; /* emerald-700 */
+}
+#snippet .token.number,
+#snippet .token.boolean,
+#snippet .token.constant,
+#snippet .token.symbol,
+#snippet .token.class-name,
+#snippet .token.builtin,
+#snippet .token.namespace {
+  color: #ffd230; /* amber-700 */
+}
+#snippet .token.property,
+#snippet .token.parameter,
+#snippet .token.key {
+  color: #ffa1ad; /* rose-700 — listed last so YAML keys (key+atrule) win */
+}
